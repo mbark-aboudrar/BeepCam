@@ -1,10 +1,14 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Threading.Tasks;
 using Windows.Devices.Enumeration;
 using Windows.Graphics.Display;
+using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Windows.Media;
 using Windows.Media.Capture;
 using Windows.Media.Devices;
 using Windows.Media.MediaProperties;
@@ -15,6 +19,10 @@ using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Controls.Primitives;
+using Windows.UI.Xaml.Input;
+using Windows.UI.Xaml.Media;
+using Windows.UI.Xaml.Media.Imaging;
 
 namespace BeepCam
 {
@@ -27,6 +35,15 @@ namespace BeepCam
         int flash; // 0 off, 1 auto, 2 on
         bool muted;
         static readonly string[] FlashNames = { "off", "auto", "on" };
+        static readonly string[] Modes = { "AUTO", "P", "S", "M" };
+        static readonly string[] AfNames = { "AF-S", "AF-C", "MF" };
+        static readonly int[] Isos = { 0, 50, 100, 200, 400, 800, 1600, 3200 };
+        static readonly double[] Speeds = { 16000, 8000, 4000, 2000, 1000, 500, 250, 125, 60, 30, 15, 8, 4, 2, 1, 0.5, 0.25 };
+        // indexes into Isos and Speeds; wb 0 = auto; ev in thirds of a stop
+        int mode, iso, speed = 7, wb, ev, af, focusPos = 500, zoom = 1;
+        bool peaking, applying, pending, settingDial, peakBusy;
+        string param;
+        readonly DispatcherTimer peakTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
 
         public MainPage()
         {
@@ -34,6 +51,15 @@ namespace BeepCam
             var saved = ApplicationData.Current.LocalSettings.Values;
             flash = saved["flash"] as int? ?? 0;
             muted = saved["muted"] as bool? ?? false;
+            mode = saved["mode"] as int? ?? 0;
+            iso = saved["iso"] as int? ?? 0;
+            speed = saved["speed"] as int? ?? 7;
+            wb = saved["wb"] as int? ?? 0;
+            ev = saved["ev"] as int? ?? 0;
+            af = saved["af"] as int? ?? 0;
+            focusPos = saved["focus"] as int? ?? 500;
+            peaking = saved["peak"] as bool? ?? false;
+            peakTimer.Tick += async (s, e) => await DrawPeaks();
             ShowSettings();
             DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape;
             Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav");
@@ -73,11 +99,20 @@ namespace BeepCam
                 if (best != null)
                     await mc.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.Photo, best);
 
-                await SetAuto(mc.VideoDeviceController);
+                var view = mc.VideoDeviceController
+                    .GetAvailableMediaStreamProperties(MediaStreamType.VideoPreview)
+                    .OfType<VideoEncodingProperties>()
+                    .Where(p => p.Width <= 1440 && p.Width * 3 == p.Height * 4)
+                    .OrderByDescending(Pixels).FirstOrDefault();
+                if (view != null)
+                    await mc.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.VideoPreview, view);
                 Preview.Source = mc;
                 await mc.StartPreviewAsync();
                 camera = mc;
                 ApplyFlash();
+                await Apply();
+                await ApplyFocus();
+                peakTimer.Start();
                 keepScreenOn.RequestActive();
                 Status.Text = "Ready";
             }
@@ -88,6 +123,8 @@ namespace BeepCam
         void Stop()
         {
             if (camera == null) return;
+            peakTimer.Stop();
+            Peaks.Source = null;
             Preview.Source = null;
             camera.Dispose();
             camera = null;
@@ -96,15 +133,14 @@ namespace BeepCam
 
         async Task FocusAndBeep()
         {
-            if (camera == null) return;
+            if (camera == null || af == 2) return;
             try
             {
                 var focus = camera.VideoDeviceController.FocusControl;
-                if (!focus.Supported) return;
-                var mode = focus.SupportedFocusModes.Contains(FocusMode.Single) ? FocusMode.Single : FocusMode.Auto;
-                focus.Configure(new FocusSettings { Mode = mode });
                 Status.Text = "Focusing...";
-                await focus.FocusAsync();
+                if (af == 0) await focus.FocusAsync();
+                else for (int i = 0; i < 20 && focus.FocusState != MediaCaptureFocusState.Focused; i++)
+                    await Task.Delay(100);
                 if (focus.FocusState == MediaCaptureFocusState.Focused)
                 {
                     Status.Text = "Focused";
@@ -137,7 +173,7 @@ namespace BeepCam
             try
             {
                 if (focusTask != null) await focusTask;
-                if (camera != null && camera.VideoDeviceController.FocusControl.Supported)
+                if (camera != null && af == 0)
                     await camera.VideoDeviceController.FocusControl.UnlockAsync();
             }
             catch (Exception) { /* focus was not locked */ }
@@ -151,13 +187,161 @@ namespace BeepCam
             return i == null ? 0 : (long)i.Width * i.Height;
         }
 
-        // Auto mode: let the camera driver choose everything
-        static async Task SetAuto(VideoDeviceController v)
+        // Push the current settings to the camera, one update at a time
+        async Task Apply()
         {
-            if (v.IsoSpeedControl.Supported) await v.IsoSpeedControl.SetAutoAsync();
-            if (v.ExposureControl.Supported) await v.ExposureControl.SetAutoAsync(true);
-            if (v.ExposureCompensationControl.Supported) await v.ExposureCompensationControl.SetValueAsync(0);
-            if (v.WhiteBalanceControl.Supported) await v.WhiteBalanceControl.SetPresetAsync(ColorTemperaturePreset.Auto);
+            ShowSettings();
+            if (camera == null) return;
+            if (applying) { pending = true; return; }
+            applying = true;
+            try
+            {
+                do
+                {
+                    pending = false;
+                    var v = camera.VideoDeviceController;
+                    int i = mode == 1 || mode == 3 ? Isos[iso] : 0;
+                    if (i == 0) await v.IsoSpeedControl.SetAutoAsync();
+                    else await v.IsoSpeedControl.SetValueAsync((uint)i);
+
+                    bool manualShutter = mode >= 2;
+                    await v.ExposureControl.SetAutoAsync(!manualShutter);
+                    if (manualShutter)
+                        await v.ExposureControl.SetValueAsync(TimeSpan.FromTicks((long)(TimeSpan.TicksPerSecond / Speeds[speed])));
+                    else
+                        await v.ExposureCompensationControl.SetValueAsync(mode == 1 ? ev / 3f : 0f);
+
+                    if (mode == 0 || wb == 0) await v.WhiteBalanceControl.SetPresetAsync(ColorTemperaturePreset.Auto);
+                    else await v.WhiteBalanceControl.SetValueAsync((uint)(2300 + (wb - 1) * 100));
+                } while (pending && camera != null);
+            }
+            catch (Exception ex) { Status.Text = "Setting refused: " + ex.Message; }
+            finally { applying = false; }
+        }
+
+        async Task ApplyFocus()
+        {
+            if (camera == null) return;
+            try
+            {
+                var f = camera.VideoDeviceController.FocusControl;
+                await f.UnlockAsync();
+                var m = af == 0 ? FocusMode.Single : af == 1 ? FocusMode.Continuous : FocusMode.Manual;
+                f.Configure(new FocusSettings { Mode = m });
+                if (af == 1) await f.FocusAsync();
+                if (af == 2) await f.SetValueAsync((uint)focusPos);
+            }
+            catch (Exception ex) { Status.Text = "Focus: " + ex.Message; }
+        }
+
+        void OnParam(object s, RoutedEventArgs e)
+        {
+            var p = (string)((Button)s).Tag;
+            param = param == p ? null : p;
+            ShowDial();
+        }
+
+        void ShowDial()
+        {
+            Dial.Visibility = param == null ? Visibility.Collapsed : Visibility.Visible;
+            if (param == null) return;
+            settingDial = true;
+            Dial.Minimum = param == "ev" ? -9 : 0;
+            Dial.Maximum = param == "iso" ? Isos.Length - 1 : param == "shutter" ? Speeds.Length - 1
+                : param == "wb" ? 53 : param == "ev" ? 9 : 1000;
+            Dial.Value = param == "iso" ? iso : param == "shutter" ? speed : param == "wb" ? wb
+                : param == "ev" ? ev : focusPos;
+            settingDial = false;
+        }
+
+        async void OnDial(object s, RangeBaseValueChangedEventArgs e)
+        {
+            if (settingDial) return;
+            int n = (int)e.NewValue;
+            if (param == "focus")
+            {
+                focusPos = n;
+                Save();
+                try { await camera?.VideoDeviceController.FocusControl.SetValueAsync((uint)n).AsTask(); }
+                catch (Exception ex) { Status.Text = "Focus: " + ex.Message; }
+                return;
+            }
+            if (param == "iso") iso = n; else if (param == "shutter") speed = n;
+            else if (param == "wb") wb = n; else ev = n;
+            Save();
+            await Apply();
+        }
+
+        async void OnMode(object s, RoutedEventArgs e) { mode = (mode + 1) % 4; param = null; ShowDial(); Save(); await Apply(); }
+
+        async void OnAf(object s, RoutedEventArgs e) { af = (af + 1) % 3; param = null; ShowDial(); Save(); await ApplyFocus(); }
+
+        void OnPeak(object s, RoutedEventArgs e) { peaking = !peaking; if (!peaking) Peaks.Source = null; Save(); }
+
+        // Magnifies the preview only; the photo is never cropped
+        void OnZoom(object s, RoutedEventArgs e)
+        {
+            zoom = zoom == 1 ? 3 : zoom == 3 ? 5 : 1;
+            var t = new ScaleTransform { ScaleX = zoom, ScaleY = zoom };
+            Preview.RenderTransform = t;
+            Peaks.RenderTransform = t;
+            ZoomButton.Content = zoom + "x";
+        }
+
+        async void OnTap(object s, TappedRoutedEventArgs e)
+        {
+            if (camera == null || af == 2 || zoom != 1) return;
+            var roi = camera.VideoDeviceController.RegionsOfInterestControl;
+            if (!roi.AutoFocusSupported || roi.MaxRegions < 1) { Status.Text = "Tap focus not supported"; return; }
+            // position inside the 4:3 picture, ignoring the black bars
+            var p = e.GetPosition(View);
+            double h = Math.Min(View.ActualHeight, View.ActualWidth * 3 / 4), w = h * 4 / 3;
+            double x = (p.X - (View.ActualWidth - w) / 2) / w, y = (p.Y - (View.ActualHeight - h) / 2) / h;
+            if (x < 0 || x > 1 || y < 0 || y > 1) return;
+            try
+            {
+                var region = new RegionOfInterest
+                {
+                    AutoFocusEnabled = true, BoundsNormalized = true, Weight = 100,
+                    Bounds = new Rect(Math.Max(0, Math.Min(0.9, x - 0.05)), Math.Max(0, Math.Min(0.9, y - 0.05)), 0.1, 0.1)
+                };
+                await roi.SetRegionsAsync(new[] { region }, true);
+                await FocusAndBeep();
+                await Unlock();
+            }
+            catch (Exception ex) { Status.Text = "Tap focus: " + ex.Message; }
+        }
+
+        // Focus peaking: mark strong edges of a small preview frame in red
+        async Task DrawPeaks()
+        {
+            if (!peaking || peakBusy || camera == null) return;
+            peakBusy = true;
+            try
+            {
+                const int w = 480, h = 360;
+                var src = new byte[w * h * 4];
+                var dst = new byte[w * h * 4];
+                using (var frame = new VideoFrame(BitmapPixelFormat.Bgra8, w, h))
+                using (var got = await camera.GetPreviewFrameAsync(frame))
+                    got.SoftwareBitmap.CopyToBuffer(src.AsBuffer());
+                for (int y = 0; y < h - 1; y++)
+                    for (int x = 0; x < w - 1; x++)
+                    {
+                        int i = (y * w + x) * 4 + 1;
+                        if (Math.Abs(src[i] - src[i + 4]) + Math.Abs(src[i] - src[i + w * 4]) > 40)
+                            dst[i + 1] = dst[i + 2] = 255;
+                    }
+                using (var bmp = new SoftwareBitmap(BitmapPixelFormat.Bgra8, w, h, BitmapAlphaMode.Premultiplied))
+                {
+                    bmp.CopyFromBuffer(dst.AsBuffer());
+                    var source = new SoftwareBitmapSource();
+                    await source.SetBitmapAsync(bmp);
+                    if (peaking) Peaks.Source = source;
+                }
+            }
+            catch (Exception) { /* a skipped peaking frame is harmless */ }
+            finally { peakBusy = false; }
         }
 
         void ApplyFlash()
@@ -170,8 +354,22 @@ namespace BeepCam
 
         void ShowSettings()
         {
+            ModeButton.Content = Modes[mode];
             FlashButton.Content = "Flash " + FlashNames[flash];
             SoundButton.Content = muted ? "Beep off" : "Beep on";
+            bool isoOn = mode == 1 || mode == 3, shutterOn = mode >= 2;
+            IsoButton.IsEnabled = isoOn;
+            ShutterSpeedButton.IsEnabled = shutterOn;
+            WbButton.IsEnabled = mode != 0;
+            EvButton.IsEnabled = mode == 1;
+            IsoButton.Content = "ISO " + (isoOn && iso > 0 ? Isos[iso].ToString() : "A");
+            ShutterSpeedButton.Content = !shutterOn ? "S A" : Speeds[speed] > 1 ? "1/" + Speeds[speed] : (1 / Speeds[speed]) + "s";
+            WbButton.Content = mode != 0 && wb > 0 ? (2300 + (wb - 1) * 100) + "K" : "WB A";
+            EvButton.Content = "EV " + (mode == 1 ? (ev / 3.0).ToString("+0.0;-0.0;0") : "0");
+            AfButton.Content = AfNames[af];
+            FocusButton.IsEnabled = af == 2;
+            FocusButton.Content = "Focus";
+            PeakButton.Content = peaking ? "Peak on" : "Peak";
         }
 
         void Save()
@@ -179,6 +377,14 @@ namespace BeepCam
             var saved = ApplicationData.Current.LocalSettings.Values;
             saved["flash"] = flash;
             saved["muted"] = muted;
+            saved["mode"] = mode;
+            saved["iso"] = iso;
+            saved["speed"] = speed;
+            saved["wb"] = wb;
+            saved["ev"] = ev;
+            saved["af"] = af;
+            saved["focus"] = focusPos;
+            saved["peak"] = peaking;
             ShowSettings();
         }
 
