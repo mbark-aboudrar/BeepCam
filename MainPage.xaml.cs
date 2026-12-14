@@ -24,10 +24,17 @@ namespace BeepCam
         readonly DisplayRequest keepScreenOn = new DisplayRequest();
         Task focusTask;
         bool starting, capturing;
+        int flash; // 0 off, 1 auto, 2 on
+        bool muted;
+        static readonly string[] FlashNames = { "off", "auto", "on" };
 
         public MainPage()
         {
             InitializeComponent();
+            var saved = ApplicationData.Current.LocalSettings.Values;
+            flash = saved["flash"] as int? ?? 0;
+            muted = saved["muted"] as bool? ?? false;
+            ShowSettings();
             DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape;
             Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav");
 
@@ -62,14 +69,15 @@ namespace BeepCam
                 });
                 var best = mc.VideoDeviceController
                     .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
-                    .OfType<VideoEncodingProperties>()
-                    .OrderByDescending(p => (long)p.Width * p.Height).FirstOrDefault();
+                    .OrderByDescending(Pixels).FirstOrDefault();
                 if (best != null)
                     await mc.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.Photo, best);
 
+                await SetAuto(mc.VideoDeviceController);
                 Preview.Source = mc;
                 await mc.StartPreviewAsync();
                 camera = mc;
+                ApplyFlash();
                 keepScreenOn.RequestActive();
                 Status.Text = "Ready";
             }
@@ -100,8 +108,7 @@ namespace BeepCam
                 if (focus.FocusState == MediaCaptureFocusState.Focused)
                 {
                     Status.Text = "Focused";
-                    Beep.Stop();
-                    Beep.Play();
+                    if (!muted) { Beep.Stop(); Beep.Play(); }
                 }
                 else Status.Text = "Focus failed";
             }
@@ -116,7 +123,7 @@ namespace BeepCam
             {
                 if (focusTask != null) await focusTask;
                 var file = await KnownFolders.CameraRoll.CreateFileAsync(
-                    "BeepCam_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".jpg",
+                    "Zonex_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".jpg",
                     CreationCollisionOption.GenerateUniqueName);
                 await camera.CapturePhotoToStorageFileAsync(ImageEncodingProperties.CreateJpeg(), file);
                 Status.Text = "Saved " + file.Name;
@@ -134,6 +141,93 @@ namespace BeepCam
                     await camera.VideoDeviceController.FocusControl.UnlockAsync();
             }
             catch (Exception) { /* focus was not locked */ }
+        }
+
+        static long Pixels(IMediaEncodingProperties p)
+        {
+            var v = p as VideoEncodingProperties;
+            if (v != null) return (long)v.Width * v.Height;
+            var i = p as ImageEncodingProperties;
+            return i == null ? 0 : (long)i.Width * i.Height;
+        }
+
+        // Auto mode: let the camera driver choose everything
+        static async Task SetAuto(VideoDeviceController v)
+        {
+            if (v.IsoSpeedControl.Supported) await v.IsoSpeedControl.SetAutoAsync();
+            if (v.ExposureControl.Supported) await v.ExposureControl.SetAutoAsync(true);
+            if (v.ExposureCompensationControl.Supported) await v.ExposureCompensationControl.SetValueAsync(0);
+            if (v.WhiteBalanceControl.Supported) await v.WhiteBalanceControl.SetPresetAsync(ColorTemperaturePreset.Auto);
+        }
+
+        void ApplyFlash()
+        {
+            var f = camera?.VideoDeviceController.FlashControl;
+            if (f == null || !f.Supported) return;
+            f.Enabled = flash != 0;
+            f.Auto = flash == 1;
+        }
+
+        void ShowSettings()
+        {
+            FlashButton.Content = "Flash " + FlashNames[flash];
+            SoundButton.Content = muted ? "Beep off" : "Beep on";
+        }
+
+        void Save()
+        {
+            var saved = ApplicationData.Current.LocalSettings.Values;
+            saved["flash"] = flash;
+            saved["muted"] = muted;
+            ShowSettings();
+        }
+
+        void OnFlash(object s, RoutedEventArgs e) { flash = (flash + 1) % 3; ApplyFlash(); Save(); }
+
+        void OnSound(object s, RoutedEventArgs e) { muted = !muted; Save(); }
+
+        async void OnShutter(object s, RoutedEventArgs e)
+        {
+            focusTask = FocusAndBeep();
+            await TakePhoto();
+            await Unlock();
+        }
+
+        // What this phone's driver really reports
+        void OnInfo(object s, RoutedEventArgs e)
+        {
+            if (ReportBox.Visibility == Visibility.Visible) { ReportBox.Visibility = Visibility.Collapsed; return; }
+            if (camera == null) return;
+            var v = camera.VideoDeviceController;
+            var t = new StringBuilder("CAMERA REPORT\n");
+            Action<string, bool, object> add = (name, ok, range) =>
+                t.AppendLine(name + ": " + (ok ? "yes " + range : "no"));
+            var iso = v.IsoSpeedControl;
+            add("ISO", iso.Supported, iso.Supported ? iso.Min + " to " + iso.Max : "");
+            var ex = v.ExposureControl;
+            add("Shutter", ex.Supported, ex.Supported ? ex.Min.TotalSeconds + " s to " + ex.Max.TotalSeconds + " s" : "");
+            var ev = v.ExposureCompensationControl;
+            add("EV", ev.Supported, ev.Supported ? ev.Min + " to " + ev.Max + " step " + ev.Step : "");
+            var wb = v.WhiteBalanceControl;
+            add("White balance", wb.Supported, wb.Supported ? wb.Min + "K to " + wb.Max + "K" : "");
+            var f = v.FocusControl;
+            add("Focus", f.Supported, f.Supported ? f.Min + " to " + f.Max + " step " + f.Step + ", modes " + string.Join("/", f.SupportedFocusModes) : "");
+            add("Flash", v.FlashControl.Supported, "");
+            add("Bracketing (variable sequence)", v.VariablePhotoSequenceController.Supported, "");
+            add("Burst (low lag sequence)", v.LowLagPhotoSequence.Supported, "");
+            t.AppendLine("Photo formats:");
+            foreach (var line in v.GetAvailableMediaStreamProperties(MediaStreamType.Photo)
+                         .OrderByDescending(Pixels).Select(Describe).Distinct())
+                t.AppendLine("  " + line);
+            Report.Text = t.ToString();
+            ReportBox.Visibility = Visibility.Visible;
+        }
+
+        static string Describe(IMediaEncodingProperties p)
+        {
+            var v = p as VideoEncodingProperties;
+            var i = p as ImageEncodingProperties;
+            return p.Subtype + " " + (v != null ? v.Width + "x" + v.Height : i != null ? i.Width + "x" + i.Height : "");
         }
 
         // Two short 2 kHz beeps, built in memory as a 16-bit mono WAV

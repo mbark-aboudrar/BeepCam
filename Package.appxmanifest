@@ -3,10 +3,10 @@
          xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          IgnorableNamespaces="uap mp">
-  <Identity Name="BeepCam" Publisher="CN=BeepCam" Version="1.0.0.0"/>
+  <Identity Name="BeepCam" Publisher="CN=BeepCam" Version="1.1.0.0"/>
   <mp:PhoneIdentity PhoneProductId="6f1c2b7a-3d4e-4a8b-9c21-5e7f0a1b2c3d" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
   <Properties>
-    <DisplayName>BeepCam</DisplayName>
+    <DisplayName>Zonex Cam</DisplayName>
     <PublisherDisplayName>BeepCam</PublisherDisplayName>
     <Logo>Assets\Store.png</Logo>
   </Properties>
@@ -16,8 +16,8 @@
   <Resources><Resource Language="x-generate"/></Resources>
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="BeepCam.App">
-      <uap:VisualElements DisplayName="BeepCam" Description="Camera with focus beep"
-          BackgroundColor="#1E5AC8" Square150x150Logo="Assets\Square150.png" Square44x44Logo="Assets\Square44.png"/>
+      <uap:VisualElements DisplayName="Zonex Cam" Description="Camera with focus beep"
+          BackgroundColor="#111111" Square150x150Logo="Assets\Square150.png" Square44x44Logo="Assets\Square44.png"/>
     </Application>
   </Applications>
   <Capabilities>
