@@ -10,10 +10,12 @@ using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Media;
 using Windows.Media.Capture;
+using Windows.Media.Capture.Frames;
 using Windows.Media.Devices;
 using Windows.Media.MediaProperties;
 using Windows.Phone.UI.Input;
 using Windows.Storage;
+using Windows.Storage.Pickers;
 using Windows.System.Display;
 using Windows.UI.Core;
 using Windows.UI.ViewManagement;
@@ -400,7 +402,7 @@ namespace BeepCam
         }
 
         // What this phone's driver really reports
-        void OnInfo(object s, RoutedEventArgs e)
+        async void OnInfo(object s, RoutedEventArgs e)
         {
             if (ReportBox.Visibility == Visibility.Visible) { ReportBox.Visibility = Visibility.Collapsed; return; }
             if (camera == null) return;
@@ -425,8 +427,40 @@ namespace BeepCam
             foreach (var line in v.GetAvailableMediaStreamProperties(MediaStreamType.Photo)
                          .OrderByDescending(Pixels).Select(Describe).Distinct())
                 t.AppendLine("  " + line);
+            try
+            {
+                // Second camera interface: may list streams the photo list does not
+                t.AppendLine("Frame sources:");
+                foreach (var src in camera.FrameSources.Values)
+                {
+                    t.AppendLine("SOURCE " + src.Info.SourceKind + " / " + src.Info.MediaStreamType);
+                    foreach (var line in src.SupportedFormats
+                                 .Select(m => m.MajorType + " " + m.Subtype + " " + m.VideoFormat?.Width + "x" + m.VideoFormat?.Height)
+                                 .Distinct())
+                        t.AppendLine("  " + line);
+                }
+                t.AppendLine("Source groups:");
+                foreach (var g in await MediaFrameSourceGroup.FindAllAsync())
+                    t.AppendLine("  " + g.DisplayName + ": " + string.Join(", ",
+                        g.SourceInfos.Select(i => i.SourceKind + "/" + i.MediaStreamType)));
+                foreach (var type in new[] { MediaStreamType.VideoPreview, MediaStreamType.VideoRecord })
+                    t.AppendLine(type + " subtypes: " + string.Join(", ",
+                        v.GetAvailableMediaStreamProperties(type).Select(p => p.Subtype).Distinct()));
+            }
+            catch (Exception error) { t.AppendLine("Frame check error: " + error.Message); }
+
             Report.Text = t.ToString();
             ReportBox.Visibility = Visibility.Visible;
+
+            try
+            {
+                var picker = new FileSavePicker { SuggestedFileName = "info", SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+                picker.FileTypeChoices.Add("Text file", new[] { ".txt" });
+                var file = await picker.PickSaveFileAsync();
+                if (file != null) await FileIO.WriteTextAsync(file, t.ToString());
+                Status.Text = file == null ? "info.txt not saved" : "Saved " + file.Name;
+            }
+            catch (Exception error) { Status.Text = "Save failed: " + error.Message; }
         }
 
         static string Describe(IMediaEncodingProperties p)
