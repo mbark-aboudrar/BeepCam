@@ -6,6 +6,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
+      - name: Normalize package images
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          function Resize-To($path, $w, $h) {
+            if (-not (Test-Path $path)) { Write-Host "missing $path"; return }
+            $src = [System.Drawing.Image]::FromFile((Resolve-Path $path).Path)
+            $bmp = New-Object System.Drawing.Bitmap $w, $h
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.Clear([System.Drawing.Color]::FromArgb(17, 17, 17))
+            $r = [Math]::Min($w / $src.Width, $h / $src.Height)
+            $dw = [int]($src.Width * $r); $dh = [int]($src.Height * $r)
+            $g.DrawImage($src, [int](($w - $dw) / 2), [int](($h - $dh) / 2), $dw, $dh)
+            $g.Dispose(); $src.Dispose()
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            Write-Host "$path -> ${w}x${h}"
+          }
+          Resize-To "Assets\SplashScreen.png" 620 300
+          Resize-To "Assets\Store.png" 50 50
+          Resize-To "Assets\Square44.png" 44 44
+          Resize-To "Assets\Square150.png" 150 150
       - name: Make a test certificate
         shell: powershell
         run: |
