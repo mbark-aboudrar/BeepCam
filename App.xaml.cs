@@ -13,8 +13,8 @@ namespace BeepCam
     {
         public App()
         {
-            UnhandledException += (s, e) => Log.Write("UNHANDLED: " + e.Exception);
-            TaskScheduler.UnobservedTaskException += (s, e) => Log.Write("TASK: " + e.Exception);
+            UnhandledException += (s, ex) => Log.Write("UNHANDLED: " + ex.Exception);
+            TaskScheduler.UnobservedTaskException += (s, ex) => Log.Write("TASK: " + ex.Exception);
             Log.Write("App ctor");
             InitializeComponent();
             Log.Write("App xaml ok");
@@ -25,7 +25,7 @@ namespace BeepCam
             Log.Write("OnLaunched");
             var frame = Window.Current.Content as Frame;
             if (frame == null) Window.Current.Content = frame = new Frame();
-            frame.NavigationFailed += (s, e) => Log.Write("NAV FAILED: " + e.Exception);
+            frame.NavigationFailed += (s, ex) => Log.Write("NAV FAILED: " + ex.Exception);
             if (frame.Content == null) frame.Navigate(typeof(MainPage));
             Log.Write("navigated");
             Window.Current.Activate();
