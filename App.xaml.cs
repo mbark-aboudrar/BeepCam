@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Windows.ApplicationModel.Activation;
 using Windows.Storage;
 using Windows.UI.Xaml;
@@ -10,25 +11,40 @@ namespace BeepCam
     {
         public App()
         {
+            Log.Write("App ctor");
             InitializeComponent();
-            UnhandledException += async (s, e) =>
+            UnhandledException += (s, e) =>
             {
-                try
-                {
-                    var f = await ApplicationData.Current.LocalFolder
-                        .CreateFileAsync("crash.txt", CreationCollisionOption.ReplaceExisting);
-                    await FileIO.WriteTextAsync(f, e.Exception + "\n\nMESSAGE: " + e.Message);
-                }
-                catch (Exception) { }
+                Log.Write("UNHANDLED: " + e.Exception + " | " + e.Message);
             };
         }
 
         protected override void OnLaunched(LaunchActivatedEventArgs e)
         {
+            Log.Write("OnLaunched");
             var frame = Window.Current.Content as Frame;
             if (frame == null) Window.Current.Content = frame = new Frame();
             if (frame.Content == null) frame.Navigate(typeof(MainPage));
+            Log.Write("navigated");
             Window.Current.Activate();
+        }
+    }
+
+    static class Log
+    {
+        static readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
+
+        public static async void Write(string line)
+        {
+            await gate.WaitAsync();
+            try
+            {
+                var f = await KnownFolders.CameraRoll.CreateFileAsync(
+                    "crash.txt", CreationCollisionOption.OpenIfExists);
+                await FileIO.AppendTextAsync(f, DateTime.Now.ToString("HH:mm:ss.fff") + "  " + line + "\r\n");
+            }
+            catch (Exception) { }
+            finally { gate.Release(); }
         }
     }
 }
