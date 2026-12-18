@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Threading.Tasks;
@@ -47,6 +49,11 @@ namespace BeepCam
         string param;
         readonly DispatcherTimer peakTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
 
+        // RAW: the DNG stream this driver offers, if any, and whether the user wants it
+        ImageEncodingProperties dngProps;
+        ImageEncodingProperties photoProps;
+        bool raw;
+
         public MainPage()
         {
             InitializeComponent();
@@ -61,6 +68,7 @@ namespace BeepCam
             af = saved["af"] as int? ?? 0;
             focusPos = saved["focus"] as int? ?? 500;
             peaking = saved["peak"] as bool? ?? false;
+            raw = saved["raw"] as bool? ?? false;
             peakTimer.Tick += async (s, e) => await DrawPeaks();
             ShowSettings();
             DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape;
@@ -93,13 +101,15 @@ namespace BeepCam
                 await mc.InitializeAsync(new MediaCaptureInitializationSettings
                 {
                     VideoDeviceId = back.Id,
-                    StreamingCaptureMode = StreamingCaptureMode.Video
+                    // Photo mode: no audio pipeline, still preview, faster still capture
+                    StreamingCaptureMode = StreamingCaptureMode.Photo,
+                    PhotoCaptureSource = PhotoCaptureSource.Photo
                 });
-                var best = mc.VideoDeviceController
+
+                dngProps = mc.VideoDeviceController
                     .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
-                    .OrderByDescending(Pixels).FirstOrDefault();
-                if (best != null)
-                    await mc.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.Photo, best);
+                    .OfType<ImageEncodingProperties>()
+                    .FirstOrDefault(p => IsSubtype(p, "DNG"));
 
                 var view = mc.VideoDeviceController
                     .GetAvailableMediaStreamProperties(MediaStreamType.VideoPreview)
@@ -112,11 +122,16 @@ namespace BeepCam
                 await mc.StartPreviewAsync();
                 camera = mc;
                 ApplyFlash();
+                await SelectPhotoFormat();
                 await Apply();
                 await ApplyFocus();
                 peakTimer.Start();
                 keepScreenOn.RequestActive();
-                Status.Text = "Ready";
+
+                var blocked = ReadDngDisabled();
+                if (dngProps != null) Status.Text = "Ready";
+                else if (blocked == 1) Status.Text = "Ready - no DNG (DNGDisabled=1)";
+                else Status.Text = "Ready - no DNG stream offered";
             }
             catch (Exception ex) { Status.Text = "Camera error: " + ex.Message; }
             finally { starting = false; }
@@ -131,6 +146,28 @@ namespace BeepCam
             camera.Dispose();
             camera = null;
             keepScreenOn.RequestRelease();
+        }
+
+        // Pick the photo stream: the DNG one when RAW is on, otherwise the biggest JPEG
+        async Task SelectPhotoFormat()
+        {
+            if (camera == null) return;
+            try
+            {
+                if (raw && dngProps != null) photoProps = dngProps;
+                else
+                    photoProps = camera.VideoDeviceController
+                        .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
+                        .OfType<ImageEncodingProperties>()
+                        .Where(p => IsSubtype(p, "JPEG"))
+                        .OrderByDescending(Pixels).FirstOrDefault();
+
+                if (photoProps != null)
+                    await camera.VideoDeviceController
+                        .SetMediaStreamPropertiesAsync(MediaStreamType.Photo, photoProps);
+            }
+            catch (Exception ex) { Status.Text = "Format: " + ex.Message; }
+            ShowSettings();
         }
 
         async Task FocusAndBeep()
@@ -157,17 +194,32 @@ namespace BeepCam
         {
             if (camera == null || capturing) return;
             capturing = true;
+            bool resumePeaks = peakTimer.IsEnabled;
             try
             {
+                // the peaking loop pulls preview frames and starves the still pipeline
+                peakTimer.Stop();
                 if (focusTask != null) await focusTask;
+
+                bool useRaw = raw && dngProps != null;
+                var props = useRaw ? dngProps : photoProps;
+                if (props == null) { Status.Text = "No photo format"; return; }
+
                 var file = await KnownFolders.CameraRoll.CreateFileAsync(
-                    "Zonex_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".jpg",
+                    "Zonex_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + (useRaw ? ".dng" : ".jpg"),
                     CreationCollisionOption.GenerateUniqueName);
-                await camera.CapturePhotoToStorageFileAsync(ImageEncodingProperties.CreateJpeg(), file);
-                Status.Text = "Saved " + file.Name;
+
+                var sw = Stopwatch.StartNew();
+                await camera.CapturePhotoToStorageFileAsync(props, file);
+                sw.Stop();
+                Status.Text = "Saved " + file.Name + " in " + sw.ElapsedMilliseconds + " ms";
             }
             catch (Exception ex) { Status.Text = ex.Message; }
-            finally { capturing = false; }
+            finally
+            {
+                capturing = false;
+                if (resumePeaks && peaking) peakTimer.Start();
+            }
         }
 
         async Task Unlock()
@@ -180,6 +232,9 @@ namespace BeepCam
             }
             catch (Exception) { /* focus was not locked */ }
         }
+
+        static bool IsSubtype(IMediaEncodingProperties p, string subtype) =>
+            p.Subtype != null && p.Subtype.Trim().Equals(subtype, StringComparison.OrdinalIgnoreCase);
 
         static long Pixels(IMediaEncodingProperties p)
         {
@@ -359,6 +414,8 @@ namespace BeepCam
             ModeButton.Content = Modes[mode];
             FlashButton.Content = "Flash " + FlashNames[flash];
             SoundButton.Content = muted ? "Beep off" : "Beep on";
+            RawButton.IsEnabled = dngProps != null;
+            RawButton.Content = dngProps == null ? "RAW n/a" : raw ? "RAW on" : "RAW off";
             bool isoOn = mode == 1 || mode == 3, shutterOn = mode >= 2;
             IsoButton.IsEnabled = isoOn;
             ShutterSpeedButton.IsEnabled = shutterOn;
@@ -387,12 +444,22 @@ namespace BeepCam
             saved["af"] = af;
             saved["focus"] = focusPos;
             saved["peak"] = peaking;
+            saved["raw"] = raw;
             ShowSettings();
         }
 
         void OnFlash(object s, RoutedEventArgs e) { flash = (flash + 1) % 3; ApplyFlash(); Save(); }
 
         void OnSound(object s, RoutedEventArgs e) { muted = !muted; Save(); }
+
+        async void OnRaw(object s, RoutedEventArgs e)
+        {
+            if (dngProps == null) { Status.Text = "This driver offers no DNG stream"; return; }
+            raw = !raw;
+            Save();
+            await SelectPhotoFormat();
+            Status.Text = raw ? "RAW on - DNG only, expect seconds" : "RAW off";
+        }
 
         async void OnShutter(object s, RoutedEventArgs e)
         {
@@ -423,6 +490,9 @@ namespace BeepCam
             add("Flash", v.FlashControl.Supported, "");
             add("Bracketing (variable sequence)", v.VariablePhotoSequenceController.Supported, "");
             add("Burst (low lag sequence)", v.LowLagPhotoSequence.Supported, "");
+            add("DNG stream offered", dngProps != null, dngProps != null ? dngProps.Width + "x" + dngProps.Height : "");
+            var blocked = ReadDngDisabled();
+            add("Registry readable (interopServices)", blocked.HasValue, blocked.HasValue ? "DNGDisabled=" + blocked : "no access");
             t.AppendLine("Photo formats:");
             foreach (var line in v.GetAvailableMediaStreamProperties(MediaStreamType.Photo)
                          .OrderByDescending(Pixels).Select(Describe).Distinct())
@@ -468,6 +538,33 @@ namespace BeepCam
             var v = p as VideoEncodingProperties;
             var i = p as ImageEncodingProperties;
             return p.Subtype + " " + (v != null ? v.Width + "x" + v.Height : i != null ? i.Width + "x" + i.Height : "");
+        }
+
+        // DNGDisabled gate, read straight out of the OEM camera key
+        [DllImport("api-ms-win-core-registry-l1-1-0.dll", EntryPoint = "RegOpenKeyExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int RegOpenKeyExW(IntPtr hKey, string subKey, uint options, uint samDesired, out IntPtr result);
+        [DllImport("api-ms-win-core-registry-l1-1-0.dll", EntryPoint = "RegQueryValueExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int RegQueryValueExW(IntPtr hKey, string valueName, IntPtr reserved, out uint type, byte[] data, ref uint size);
+        [DllImport("api-ms-win-core-registry-l1-1-0.dll", EntryPoint = "RegCloseKey", ExactSpelling = true)]
+        static extern int RegCloseKey(IntPtr hKey);
+        const uint KEY_READ = 0x20019;
+        static readonly IntPtr HKLM = unchecked((IntPtr)0x80000002);
+
+        static int? ReadDngDisabled()
+        {
+            IntPtr key;
+            if (RegOpenKeyExW(HKLM, @"SOFTWARE\OEM\Nokia\Camera\Barc", 0, KEY_READ, out key) != 0)
+                return null;
+            try
+            {
+                uint type = 0, size = 4;
+                var data = new byte[4];
+                if (RegQueryValueExW(key, "DNGDisabled", IntPtr.Zero, out type, data, ref size) != 0)
+                    return null;
+                return BitConverter.ToInt32(data, 0);
+            }
+            catch (Exception) { return null; }
+            finally { RegCloseKey(key); }
         }
 
         // Two short 2 kHz beeps, built in memory as a 16-bit mono WAV
