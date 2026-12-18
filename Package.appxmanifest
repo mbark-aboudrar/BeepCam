@@ -2,17 +2,16 @@
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
-         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-         IgnorableNamespaces="uap mp rescap">
+         IgnorableNamespaces="uap mp">
   <Identity Name="BeepCam" Publisher="CN=BeepCam" Version="1.4.0.0"/>
-  <mp:PhoneIdentity PhoneProductId="6f1c2b7a-3d4e-4a8b-9c21-5e7f0a1b2c3d" PhonePublisherId="95d94207-0c7c-47ed-82db-d75c81153c35"/>
+  <mp:PhoneIdentity PhoneProductId="6f1c2b7a-3d4e-4a8b-9c21-5e7f0a1b2c3d" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
   <Properties>
     <DisplayName>Zonex Cam</DisplayName>
     <PublisherDisplayName>BeepCam</PublisherDisplayName>
     <Logo>Assets\Store.png</Logo>
   </Properties>
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.15063.0" MaxVersionTested="10.0.15254.0"/>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.15063.0" MaxVersionTested="10.0.19041.0"/>
   </Dependencies>
   <Resources><Resource Language="x-generate"/></Resources>
   <Applications>
@@ -22,10 +21,7 @@
     </Application>
   </Applications>
   <Capabilities>
-    <rescap:Capability Name="interopServices"/>
     <uap:Capability Name="picturesLibrary"/>
-    <uap:Capability Name="removableStorage"/>
-    <DeviceCapability Name="microphone"/>
     <DeviceCapability Name="webcam"/>
   </Capabilities>
 </Package>
