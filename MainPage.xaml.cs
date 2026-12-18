@@ -36,27 +36,27 @@ namespace BeepCam
         readonly DisplayRequest keepScreenOn = new DisplayRequest();
         Task focusTask;
         bool starting, capturing;
-        int flash; // 0 off, 1 auto, 2 on
+        int flash;
         bool muted;
         static readonly string[] FlashNames = { "off", "auto", "on" };
         static readonly string[] Modes = { "AUTO", "P", "S", "M" };
         static readonly string[] AfNames = { "AF-S", "AF-C", "MF" };
         static readonly int[] Isos = { 0, 50, 100, 200, 400, 800, 1600, 3200 };
         static readonly double[] Speeds = { 16000, 8000, 4000, 2000, 1000, 500, 250, 125, 60, 30, 15, 8, 4, 2, 1, 0.5, 0.25 };
-        // indexes into Isos and Speeds; wb 0 = auto; ev in thirds of a stop
         int mode, iso, speed = 7, wb, ev, af, focusPos = 500, zoom = 1;
         bool peaking, applying, pending, settingDial, peakBusy;
         string param;
         readonly DispatcherTimer peakTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
 
-        // RAW: the DNG stream this driver offers, if any, and whether the user wants it
         ImageEncodingProperties dngProps;
         ImageEncodingProperties photoProps;
         bool raw;
 
         public MainPage()
         {
+            Log.Write("MainPage ctor");
             InitializeComponent();
+            Log.Write("xaml loaded");
             var saved = ApplicationData.Current.LocalSettings.Values;
             flash = saved["flash"] as int? ?? 0;
             muted = saved["muted"] as bool? ?? false;
@@ -71,8 +71,10 @@ namespace BeepCam
             raw = saved["raw"] as bool? ?? false;
             peakTimer.Tick += async (s, e) => await DrawPeaks();
             ShowSettings();
+            Log.Write("settings shown");
             DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape;
             Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav");
+            Log.Write("beep loaded");
 
             HardwareButtons.CameraHalfPressed += (s, e) => focusTask = FocusAndBeep();
             HardwareButtons.CameraPressed += async (s, e) => await TakePhoto();
@@ -84,32 +86,39 @@ namespace BeepCam
             };
             Loaded += async (s, e) =>
             {
-                await StatusBar.GetForCurrentView().HideAsync();
+                Log.Write("Loaded");
+                try { await StatusBar.GetForCurrentView().HideAsync(); }
+                catch (Exception ex) { Log.Write("statusbar: " + ex.Message); }
+                Log.Write("statusbar done");
                 await Start();
             };
+            Log.Write("ctor done");
         }
 
         async Task Start()
         {
             if (camera != null || starting) return;
             starting = true;
+            Log.Write("Start begin");
             try
             {
                 var devices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
+                Log.Write("devices: " + devices.Count);
                 var back = devices.First(d => d.EnclosureLocation?.Panel == Windows.Devices.Enumeration.Panel.Back);
                 var mc = new MediaCapture();
                 await mc.InitializeAsync(new MediaCaptureInitializationSettings
                 {
                     VideoDeviceId = back.Id,
-                    // Video mode = preview + stills, no audio pipeline
                     StreamingCaptureMode = StreamingCaptureMode.Video,
                     PhotoCaptureSource = PhotoCaptureSource.Photo
                 });
+                Log.Write("init ok");
 
                 dngProps = mc.VideoDeviceController
                     .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
                     .OfType<ImageEncodingProperties>()
                     .FirstOrDefault(p => IsSubtype(p, "DNG"));
+                Log.Write("dng lookup: " + (dngProps == null ? "none" : dngProps.Width + "x" + dngProps.Height));
 
                 var view = mc.VideoDeviceController
                     .GetAvailableMediaStreamProperties(MediaStreamType.VideoPreview)
@@ -118,8 +127,10 @@ namespace BeepCam
                     .OrderByDescending(Pixels).FirstOrDefault();
                 if (view != null)
                     await mc.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.VideoPreview, view);
+                Log.Write("preview format set");
                 Preview.Source = mc;
                 await mc.StartPreviewAsync();
+                Log.Write("preview started");
                 camera = mc;
                 ApplyFlash();
                 await SelectPhotoFormat();
@@ -128,14 +139,20 @@ namespace BeepCam
                 peakTimer.Start();
                 keepScreenOn.RequestActive();
                 Status.Text = dngProps != null ? "Ready" : "Ready - no DNG stream";
+                Log.Write("Start done");
             }
-            catch (Exception ex) { Status.Text = "Camera error: " + ex.Message; }
+            catch (Exception ex)
+            {
+                Log.Write("START EX: " + ex);
+                Status.Text = "Camera error: " + ex.Message;
+            }
             finally { starting = false; }
         }
 
         void Stop()
         {
             if (camera == null) return;
+            Log.Write("Stop");
             peakTimer.Stop();
             Peaks.Source = null;
             Preview.Source = null;
@@ -144,7 +161,6 @@ namespace BeepCam
             try { keepScreenOn.RequestRelease(); } catch (Exception) { }
         }
 
-        // Pick the photo stream: the DNG one when RAW is on, otherwise the biggest JPEG
         async Task SelectPhotoFormat()
         {
             if (camera == null) return;
@@ -161,8 +177,9 @@ namespace BeepCam
                 if (photoProps != null)
                     await camera.VideoDeviceController
                         .SetMediaStreamPropertiesAsync(MediaStreamType.Photo, photoProps);
+                Log.Write("photo format: " + (photoProps == null ? "none" : photoProps.Subtype + " " + photoProps.Width + "x" + photoProps.Height));
             }
-            catch (Exception ex) { Status.Text = "Format: " + ex.Message; }
+            catch (Exception ex) { Log.Write("format EX: " + ex.Message); Status.Text = "Format: " + ex.Message; }
             ShowSettings();
         }
 
@@ -193,7 +210,6 @@ namespace BeepCam
             bool resumePeaks = peakTimer.IsEnabled;
             try
             {
-                // the peaking loop pulls preview frames and starves the still pipeline
                 peakTimer.Stop();
                 if (focusTask != null) await focusTask;
 
@@ -208,9 +224,10 @@ namespace BeepCam
                 var sw = Stopwatch.StartNew();
                 await camera.CapturePhotoToStorageFileAsync(props, file);
                 sw.Stop();
+                Log.Write("shot " + file.Name + " " + sw.ElapsedMilliseconds + "ms");
                 Status.Text = "Saved " + file.Name + " in " + sw.ElapsedMilliseconds + " ms";
             }
-            catch (Exception ex) { Status.Text = ex.Message; }
+            catch (Exception ex) { Log.Write("shot EX: " + ex.Message); Status.Text = ex.Message; }
             finally
             {
                 capturing = false;
@@ -226,7 +243,7 @@ namespace BeepCam
                 if (camera != null && af == 0)
                     await camera.VideoDeviceController.FocusControl.UnlockAsync();
             }
-            catch (Exception) { /* focus was not locked */ }
+            catch (Exception) { }
         }
 
         static bool IsSubtype(IMediaEncodingProperties p, string subtype) =>
@@ -240,7 +257,6 @@ namespace BeepCam
             return i == null ? 0 : (long)i.Width * i.Height;
         }
 
-        // Push the current settings to the camera, one update at a time
         async Task Apply()
         {
             ShowSettings();
@@ -331,7 +347,6 @@ namespace BeepCam
 
         void OnPeak(object s, RoutedEventArgs e) { peaking = !peaking; if (!peaking) Peaks.Source = null; Save(); }
 
-        // Magnifies the preview only; the photo is never cropped
         void OnZoom(object s, RoutedEventArgs e)
         {
             zoom = zoom == 1 ? 3 : zoom == 3 ? 5 : 1;
@@ -346,7 +361,6 @@ namespace BeepCam
             if (camera == null || af == 2 || zoom != 1) return;
             var roi = camera.VideoDeviceController.RegionsOfInterestControl;
             if (!roi.AutoFocusSupported || roi.MaxRegions < 1) { Status.Text = "Tap focus not supported"; return; }
-            // position inside the 4:3 picture, ignoring the black bars
             var p = e.GetPosition(View);
             double h = Math.Min(View.ActualHeight, View.ActualWidth * 3 / 4), w = h * 4 / 3;
             double x = (p.X - (View.ActualWidth - w) / 2) / w, y = (p.Y - (View.ActualHeight - h) / 2) / h;
@@ -365,7 +379,6 @@ namespace BeepCam
             catch (Exception ex) { Status.Text = "Tap focus: " + ex.Message; }
         }
 
-        // Focus peaking: mark strong edges of a small preview frame in red
         async Task DrawPeaks()
         {
             if (!peaking || peakBusy || camera == null) return;
@@ -393,7 +406,7 @@ namespace BeepCam
                     if (peaking) Peaks.Source = source;
                 }
             }
-            catch (Exception) { /* a skipped peaking frame is harmless */ }
+            catch (Exception) { }
             finally { peakBusy = false; }
         }
 
@@ -464,7 +477,6 @@ namespace BeepCam
             await Unlock();
         }
 
-        // What this phone's driver really reports
         async void OnInfo(object s, RoutedEventArgs e)
         {
             if (ReportBox.Visibility == Visibility.Visible) { ReportBox.Visibility = Visibility.Collapsed; return; }
@@ -495,7 +507,6 @@ namespace BeepCam
                 t.AppendLine("  " + line);
             try
             {
-                // Second camera interface: may list streams the photo list does not
                 t.AppendLine("Frame sources:");
                 foreach (var src in camera.FrameSources.Values)
                 {
@@ -536,7 +547,6 @@ namespace BeepCam
             return p.Subtype + " " + (v != null ? v.Width + "x" + v.Height : i != null ? i.Width + "x" + i.Height : "");
         }
 
-        // DNGDisabled gate, read straight out of the OEM camera key
         [DllImport("api-ms-win-core-registry-l1-1-0.dll", EntryPoint = "RegOpenKeyExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern int RegOpenKeyExW(IntPtr hKey, string subKey, uint options, uint samDesired, out IntPtr result);
         [DllImport("api-ms-win-core-registry-l1-1-0.dll", EntryPoint = "RegQueryValueExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -563,7 +573,6 @@ namespace BeepCam
             finally { if (key != IntPtr.Zero) RegCloseKey(key); }
         }
 
-        // Two short 2 kHz beeps, built in memory as a 16-bit mono WAV
         static MemoryStream MakeBeep()
         {
             const int rate = 44100;
