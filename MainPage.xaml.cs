@@ -98,13 +98,13 @@ namespace BeepCam
                 var devices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
                 var back = devices.First(d => d.EnclosureLocation?.Panel == Windows.Devices.Enumeration.Panel.Back);
                 var mc = new MediaCapture();
-                await mc.InitializeAsync(new MediaCaptureInitializationSettings
-                {
-                    VideoDeviceId = back.Id,
-                    // Photo mode: no audio pipeline, still preview, faster still capture
-                    StreamingCaptureMode = StreamingCaptureMode.Photo,
-                    PhotoCaptureSource = PhotoCaptureSource.Photo
-                });
+              await mc.InitializeAsync(new MediaCaptureInitializationSettings
+{
+    VideoDeviceId = back.Id,
+    // Video mode = preview + stills, no audio pipeline
+    StreamingCaptureMode = StreamingCaptureMode.Video,
+    PhotoCaptureSource = PhotoCaptureSource.Photo
+});
 
                 dngProps = mc.VideoDeviceController
                     .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
