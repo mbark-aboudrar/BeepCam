@@ -52,48 +52,50 @@ namespace BeepCam
         ImageEncodingProperties photoProps;
         bool raw;
 
-        public MainPage()
-        {
-            Log.Write("MainPage ctor");
-            InitializeComponent();
-            Log.Write("xaml loaded");
-            var saved = ApplicationData.Current.LocalSettings.Values;
-            flash = saved["flash"] as int? ?? 0;
-            muted = saved["muted"] as bool? ?? false;
-            mode = saved["mode"] as int? ?? 0;
-            iso = saved["iso"] as int? ?? 0;
-            speed = saved["speed"] as int? ?? 7;
-            wb = saved["wb"] as int? ?? 0;
-            ev = saved["ev"] as int? ?? 0;
-            af = saved["af"] as int? ?? 0;
-            focusPos = saved["focus"] as int? ?? 500;
-            peaking = saved["peak"] as bool? ?? false;
-            raw = saved["raw"] as bool? ?? false;
-            peakTimer.Tick += async (s, e) => await DrawPeaks();
-            ShowSettings();
-            Log.Write("settings shown");
-            DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape;
-            Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav");
-            Log.Write("beep loaded");
+      public MainPage()
+{
+    Log.Write("MainPage ctor");
+    try { InitializeComponent(); Log.Write("xaml loaded"); }
+    catch (Exception ex) { Log.Write("XAML EX: " + ex); throw; }
 
-            HardwareButtons.CameraHalfPressed += (s, e) => focusTask = FocusAndBeep();
-            HardwareButtons.CameraPressed += async (s, e) => await TakePhoto();
-            HardwareButtons.CameraReleased += async (s, e) => await Unlock();
+    var saved = ApplicationData.Current.LocalSettings.Values;
+    flash = saved["flash"] as int? ?? 0;
+    muted = saved["muted"] as bool? ?? false;
+    mode = saved["mode"] as int? ?? 0;
+    iso = saved["iso"] as int? ?? 0;
+    speed = saved["speed"] as int? ?? 7;
+    wb = saved["wb"] as int? ?? 0;
+    ev = saved["ev"] as int? ?? 0;
+    af = saved["af"] as int? ?? 0;
+    focusPos = saved["focus"] as int? ?? 500;
+    peaking = saved["peak"] as bool? ?? false;
+    raw = saved["raw"] as bool? ?? false;
+    peakTimer.Tick += async (s, e) => await DrawPeaks();
+    ShowSettings();
+    Log.Write("settings shown");
 
-            Window.Current.VisibilityChanged += async (s, e) =>
-            {
-                if (e.Visible) await Start(); else Stop();
-            };
-            Loaded += async (s, e) =>
-            {
-                Log.Write("Loaded");
-                try { await StatusBar.GetForCurrentView().HideAsync(); }
-                catch (Exception ex) { Log.Write("statusbar: " + ex.Message); }
-                Log.Write("statusbar done");
-                await Start();
-            };
-            Log.Write("ctor done");
-        }
+    HardwareButtons.CameraHalfPressed += (s, e) => focusTask = FocusAndBeep();
+    HardwareButtons.CameraPressed += async (s, e) => await TakePhoto();
+    HardwareButtons.CameraReleased += async (s, e) => await Unlock();
+
+    Window.Current.VisibilityChanged += async (s, e) =>
+    {
+        if (e.Visible) await Start(); else Stop();
+    };
+
+    Loaded += async (s, e) =>
+    {
+        Log.Write("Loaded");
+        try { DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape; }
+        catch (Exception ex) { Log.Write("orient: " + ex.Message); }
+        try { Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav"); Log.Write("beep loaded"); }
+        catch (Exception ex) { Log.Write("beep EX: " + ex.Message); }
+        try { await StatusBar.GetForCurrentView().HideAsync(); }
+        catch (Exception ex) { Log.Write("statusbar: " + ex.Message); }
+        await Start();
+    };
+    Log.Write("ctor done");
+}
 
         async Task Start()
         {
