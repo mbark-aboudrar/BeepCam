@@ -36,6 +36,7 @@
       <Button x:Name="FlashButton" Click="OnFlash" Width="90"/>
       <Button Content="●" Click="OnShutter" FontSize="40" Width="90" Height="90"/>
       <Button x:Name="SoundButton" Click="OnSound" Width="90"/>
+      <Button x:Name="RawButton" Click="OnRaw" Width="90"/>
       <Button Content="Info" Click="OnInfo" Width="90"/>
     </StackPanel>
     <MediaElement x:Name="Beep" AutoPlay="False" AudioCategory="SoundEffects"/>
