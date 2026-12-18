@@ -52,50 +52,55 @@ namespace BeepCam
         ImageEncodingProperties photoProps;
         bool raw;
 
-      public MainPage()
-{
-    Log.Write("MainPage ctor");
-    try { InitializeComponent(); Log.Write("xaml loaded"); }
-    catch (Exception ex) { Log.Write("XAML EX: " + ex); throw; }
+        public MainPage()
+        {
+            Log.Write("MainPage ctor");
+            try { InitializeComponent(); Log.Write("xaml loaded"); }
+            catch (Exception ex) { Log.Write("XAML EX: " + ex); throw; }
 
-    var saved = ApplicationData.Current.LocalSettings.Values;
-    flash = saved["flash"] as int? ?? 0;
-    muted = saved["muted"] as bool? ?? false;
-    mode = saved["mode"] as int? ?? 0;
-    iso = saved["iso"] as int? ?? 0;
-    speed = saved["speed"] as int? ?? 7;
-    wb = saved["wb"] as int? ?? 0;
-    ev = saved["ev"] as int? ?? 0;
-    af = saved["af"] as int? ?? 0;
-    focusPos = saved["focus"] as int? ?? 500;
-    peaking = saved["peak"] as bool? ?? false;
-    raw = saved["raw"] as bool? ?? false;
-    peakTimer.Tick += async (s, e) => await DrawPeaks();
-    ShowSettings();
-    Log.Write("settings shown");
+            var saved = ApplicationData.Current.LocalSettings.Values;
+            flash = Clamp(saved["flash"] as int? ?? 0, 2);
+            muted = saved["muted"] as bool? ?? false;
+            mode = Clamp(saved["mode"] as int? ?? 0, 3);
+            iso = Clamp(saved["iso"] as int? ?? 0, Isos.Length - 1);
+            speed = Clamp(saved["speed"] as int? ?? 7, Speeds.Length - 1);
+            wb = Clamp(saved["wb"] as int? ?? 0, 53);
+            ev = Math.Max(-9, Math.Min(9, saved["ev"] as int? ?? 0));
+            af = Clamp(saved["af"] as int? ?? 0, 2);
+            focusPos = Clamp(saved["focus"] as int? ?? 500, 1000);
+            peaking = saved["peak"] as bool? ?? false;
+            raw = saved["raw"] as bool? ?? false;
+            peakTimer.Tick += async (s, e) => await DrawPeaks();
+            ShowSettings();
+            Log.Write("settings shown");
 
-    HardwareButtons.CameraHalfPressed += (s, e) => focusTask = FocusAndBeep();
-    HardwareButtons.CameraPressed += async (s, e) => await TakePhoto();
-    HardwareButtons.CameraReleased += async (s, e) => await Unlock();
+            HardwareButtons.CameraHalfPressed += (s, e) => focusTask = FocusAndBeep();
+            HardwareButtons.CameraPressed += async (s, e) => await TakePhoto();
+            HardwareButtons.CameraReleased += async (s, e) => await Unlock();
 
-    Window.Current.VisibilityChanged += async (s, e) =>
-    {
-        if (e.Visible) await Start(); else Stop();
-    };
+            Window.Current.VisibilityChanged += async (s, e) =>
+            {
+                if (e.Visible) await Start(); else Stop();
+            };
 
-    Loaded += async (s, e) =>
-    {
-        Log.Write("Loaded");
-        try { DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape; }
-        catch (Exception ex) { Log.Write("orient: " + ex.Message); }
-        try { Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav"); Log.Write("beep loaded"); }
-        catch (Exception ex) { Log.Write("beep EX: " + ex.Message); }
-        try { await StatusBar.GetForCurrentView().HideAsync(); }
-        catch (Exception ex) { Log.Write("statusbar: " + ex.Message); }
-        await Start();
-    };
-    Log.Write("ctor done");
-}
+            Loaded += async (s, e) =>
+            {
+                Log.Write("Loaded");
+                try { DisplayInformation.AutoRotationPreferences = DisplayOrientations.Landscape; }
+                catch (Exception ex) { Log.Write("orient: " + ex.Message); }
+                try { Beep.SetSource(MakeBeep().AsRandomAccessStream(), "audio/wav"); Log.Write("beep loaded"); }
+                catch (Exception ex) { Log.Write("beep EX: " + ex.Message); }
+                try { await StatusBar.GetForCurrentView().HideAsync(); }
+                catch (Exception ex) { Log.Write("statusbar: " + ex.Message); }
+                await Start();
+            };
+            Log.Write("ctor done");
+        }
+
+        static int Clamp(int v, int max) => v < 0 ? 0 : v > max ? max : v;
+        static string Safe(string[] a, int i) => a[Math.Max(0, Math.Min(a.Length - 1, i))];
+        static int Safe(int[] a, int i) => a[Math.Max(0, Math.Min(a.Length - 1, i))];
+        static double Safe(double[] a, int i) => a[Math.Max(0, Math.Min(a.Length - 1, i))];
 
         async Task Start()
         {
@@ -106,7 +111,10 @@ namespace BeepCam
             {
                 var devices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
                 Log.Write("devices: " + devices.Count);
-                var back = devices.First(d => d.EnclosureLocation?.Panel == Windows.Devices.Enumeration.Panel.Back);
+                var back = devices.FirstOrDefault(d => d.EnclosureLocation?.Panel == Windows.Devices.Enumeration.Panel.Back)
+                           ?? devices.FirstOrDefault();
+                if (back == null) { Status.Text = "No camera found"; Log.Write("no camera"); return; }
+
                 var mc = new MediaCapture();
                 await mc.InitializeAsync(new MediaCaptureInitializationSettings
                 {
@@ -116,10 +124,14 @@ namespace BeepCam
                 });
                 Log.Write("init ok");
 
-                dngProps = mc.VideoDeviceController
-                    .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
-                    .OfType<ImageEncodingProperties>()
-                    .FirstOrDefault(p => IsSubtype(p, "DNG"));
+                try
+                {
+                    dngProps = mc.VideoDeviceController
+                        .GetAvailableMediaStreamProperties(MediaStreamType.Photo)
+                        .OfType<ImageEncodingProperties>()
+                        .FirstOrDefault(p => IsSubtype(p, "DNG"));
+                }
+                catch (Exception ex) { Log.Write("dng lookup EX: " + ex.Message); dngProps = null; }
                 Log.Write("dng lookup: " + (dngProps == null ? "none" : dngProps.Width + "x" + dngProps.Height));
 
                 var view = mc.VideoDeviceController
@@ -271,14 +283,14 @@ namespace BeepCam
                 {
                     pending = false;
                     var v = camera.VideoDeviceController;
-                    int i = mode == 1 || mode == 3 ? Isos[iso] : 0;
+                    int i = mode == 1 || mode == 3 ? Safe(Isos, iso) : 0;
                     if (i == 0) await v.IsoSpeedControl.SetAutoAsync();
                     else await v.IsoSpeedControl.SetValueAsync((uint)i);
 
                     bool manualShutter = mode >= 2;
                     await v.ExposureControl.SetAutoAsync(!manualShutter);
                     if (manualShutter)
-                        await v.ExposureControl.SetValueAsync(TimeSpan.FromTicks((long)(TimeSpan.TicksPerSecond / Speeds[speed])));
+                        await v.ExposureControl.SetValueAsync(TimeSpan.FromTicks((long)(TimeSpan.TicksPerSecond / Safe(Speeds, speed))));
                     else
                         await v.ExposureCompensationControl.SetValueAsync(mode == 1 ? ev / 3f : 0f);
 
@@ -422,8 +434,8 @@ namespace BeepCam
 
         void ShowSettings()
         {
-            ModeButton.Content = Modes[mode];
-            FlashButton.Content = "Flash " + FlashNames[flash];
+            ModeButton.Content = Safe(Modes, mode);
+            FlashButton.Content = "Flash " + Safe(FlashNames, flash);
             SoundButton.Content = muted ? "Beep off" : "Beep on";
             RawButton.IsEnabled = dngProps != null;
             RawButton.Content = dngProps == null ? "RAW n/a" : raw ? "RAW on" : "RAW off";
@@ -432,11 +444,11 @@ namespace BeepCam
             ShutterSpeedButton.IsEnabled = shutterOn;
             WbButton.IsEnabled = mode != 0;
             EvButton.IsEnabled = mode == 1;
-            IsoButton.Content = "ISO " + (isoOn && iso > 0 ? Isos[iso].ToString() : "A");
-            ShutterSpeedButton.Content = !shutterOn ? "S A" : Speeds[speed] > 1 ? "1/" + Speeds[speed] : (1 / Speeds[speed]) + "s";
+            IsoButton.Content = "ISO " + (isoOn && iso > 0 ? Safe(Isos, iso).ToString() : "A");
+            ShutterSpeedButton.Content = !shutterOn ? "S A" : Safe(Speeds, speed) > 1 ? "1/" + Safe(Speeds, speed) : (1 / Safe(Speeds, speed)) + "s";
             WbButton.Content = mode != 0 && wb > 0 ? (2300 + (wb - 1) * 100) + "K" : "WB A";
             EvButton.Content = "EV " + (mode == 1 ? (ev / 3.0).ToString("+0.0;-0.0;0") : "0");
-            AfButton.Content = AfNames[af];
+            AfButton.Content = Safe(AfNames, af);
             FocusButton.IsEnabled = af == 2;
             FocusButton.Content = "Focus";
             PeakButton.Content = peaking ? "Peak on" : "Peak";
