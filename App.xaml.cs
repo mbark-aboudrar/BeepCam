@@ -1,5 +1,7 @@
 using System;
-using System.Threading;
+using System.Diagnostics;
+using System.IO;
+using System.Threading.Tasks;
 using Windows.ApplicationModel.Activation;
 using Windows.Storage;
 using Windows.UI.Xaml;
@@ -11,12 +13,11 @@ namespace BeepCam
     {
         public App()
         {
+            UnhandledException += (s, e) => Log.Write("UNHANDLED: " + e.Exception);
+            TaskScheduler.UnobservedTaskException += (s, e) => Log.Write("TASK: " + e.Exception);
             Log.Write("App ctor");
             InitializeComponent();
-            UnhandledException += (s, e) =>
-            {
-                Log.Write("UNHANDLED: " + e.Exception + " | " + e.Message);
-            };
+            Log.Write("App xaml ok");
         }
 
         protected override void OnLaunched(LaunchActivatedEventArgs e)
@@ -24,6 +25,7 @@ namespace BeepCam
             Log.Write("OnLaunched");
             var frame = Window.Current.Content as Frame;
             if (frame == null) Window.Current.Content = frame = new Frame();
+            frame.NavigationFailed += (s, e) => Log.Write("NAV FAILED: " + e.Exception);
             if (frame.Content == null) frame.Navigate(typeof(MainPage));
             Log.Write("navigated");
             Window.Current.Activate();
@@ -32,19 +34,16 @@ namespace BeepCam
 
     static class Log
     {
-        static readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
-
-        public static async void Write(string line)
+        public static void Write(string line)
         {
-            await gate.WaitAsync();
+            var text = DateTime.Now.ToString("HH:mm:ss.fff") + "  " + line + "\r\n";
+            Debug.WriteLine(text);
             try
             {
-                var f = await KnownFolders.CameraRoll.CreateFileAsync(
-                    "crash.txt", CreationCollisionOption.OpenIfExists);
-                await FileIO.AppendTextAsync(f, DateTime.Now.ToString("HH:mm:ss.fff") + "  " + line + "\r\n");
+                File.AppendAllText(
+                    Path.Combine(ApplicationData.Current.LocalFolder.Path, "log.txt"), text);
             }
-            catch (Exception) { }
-            finally { gate.Release(); }
+            catch { }
         }
     }
 }
